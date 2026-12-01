@@ -258,8 +258,25 @@ def match_ltv(deal_ltv_fraction, lender_max_ltv_pct):
 _RECOURSE_RANK = {"full": 0, "limited": 1, "non_recourse": 2}
 
 
+def match_existing_client(institution_name, existing_relationships):
+    """Case-insensitive exact match between a lender's institution name and
+    the borrower's self-reported existing primary banking relationships.
+
+    This is deliberately exact-match, not fuzzy -- the borrower selects from
+    a pre-populated typeahead (pool lenders + NAFA-affiliated + major/
+    regional banks) rather than free-typing, so the stored strings should
+    already match a lender's institutionName verbatim when there's a real
+    hit. No alias/abbreviation resolution attempted."""
+    if not existing_relationships:
+        return False
+    name = (institution_name or "").strip().lower()
+    if not name:
+        return False
+    return any(name == (r or "").strip().lower() for r in existing_relationships)
+
+
 def match_lenders(deal_aircraft, pg_type, lenders, is_fractional_share=False,
-                   loan_amount=None, deal_ltv_fraction=None):
+                   loan_amount=None, deal_ltv_fraction=None, existing_bank_relationships=None):
     """
     *** READ THIS BEFORE ADDING A NEW PARAMETER TO THIS FUNCTION ***
 
@@ -285,11 +302,23 @@ def match_lenders(deal_aircraft, pg_type, lenders, is_fractional_share=False,
     GDSCR-based matching was discussed and explicitly tabled (2026-11-22) --
     don't add it without that conversation being reopened.
 
+    SECOND deliberate exception (2026-11-30): an existing primary banking
+    relationship (existing_bank_relationships, self-reported by the
+    borrower) bypasses every hard gate above EXCEPT the platform-minimum
+    short-circuit below, which runs before this loop and is structurally
+    unreachable by the override. Rationale: relationship banks routinely go
+    outside their stated appetite for an existing customer, so the override
+    models a real-world behavior, not a loophole. This is the only other
+    sanctioned exception to the "nothing bypasses hard gates" rule -- don't
+    add a third without an explicit decision to do so.
+
     deal_aircraft: the deal's analysis["aircraft"] dict.
     pg_type: the deal's top-level pgType ("full_pg" | "non_recourse" | "").
     lenders: list of lender record dicts (as returned by deals_store.list_lenders()).
     loan_amount: the deal's requested loan amount (plain dollars), for match_loan_size.
     deal_ltv_fraction: the deal's LTV as a 0-1 ratio (deals_engine's convention), for match_ltv.
+    existing_bank_relationships: list of institution names the borrower
+        self-reported a primary banking relationship with.
 
     Returns a dict: aircraftCategory, aircraftCategoryExactMatch, matchedLenders
     (sorted), allResults (every lender with matched bool + exclusion reasons),
@@ -350,11 +379,21 @@ def match_lenders(deal_aircraft, pg_type, lenders, is_fractional_share=False,
         if deal_ltv_fraction is not None and not match_ltv(deal_ltv_fraction, lender.get("maxLtv")):
             reasons.append(f"LTV: deal LTV of {deal_ltv_fraction*100:.1f}% exceeds lender's maximum of {lender.get('maxLtv')}% by more than the {_LTV_TOLERANCE_POINTS}-point tolerance.")
 
+        is_existing_client = match_existing_client(lender.get("institutionName"), existing_bank_relationships)
+        overridden_reasons = []
+        matched = len(reasons) == 0
+        if is_existing_client and not matched:
+            overridden_reasons = reasons
+            reasons = []
+            matched = True
+
         all_results.append({
             "lenderId": lender.get("lenderId"),
             "institutionName": lender.get("institutionName"),
-            "matched": len(reasons) == 0,
+            "matched": matched,
             "reasons": reasons,
+            "existingClientOverride": is_existing_client,
+            "overriddenGateReasons": overridden_reasons,
         })
 
     matched_lenders = [r for r in all_results if r["matched"]]
@@ -404,6 +443,12 @@ _SPEED_RANK = {"1_2_weeks": 3, "2_4_weeks": 2, "30_45_days": 1, "45_60_days": 0}
 # the deal itself is flagged urgent. Deliberately smaller than the spread
 # between speed tiers (0-3) so it nudges, rather than overrides, baseline speed.
 _URGENCY_BONUS = 2
+# Comfortably outranks speed (max 3) + priorityWeight + urgency (2) combined
+# for realistic priorityWeight values, so an existing-client lender's score
+# alone would usually survive the cap -- but forced inclusion in
+# rank_and_cap() below is what actually *guarantees* it, same reliability
+# as the `pinned` mechanic.
+_EXISTING_CLIENT_BONUS = 5
 
 # Confirmed with Matt 2026-11-23: a deal is time-sensitive if its stated
 # closing/delivery date is within this many days of today.
@@ -456,21 +501,28 @@ def rank_and_cap(matched_lenders, lenders_by_id, cap=8, deal_time_sensitive=Fals
         speed = _SPEED_RANK.get(lender.get("typicalTimeToClose"), 1)
         priority = lender.get("priorityWeight") or 0
         urgency = _URGENCY_BONUS if (deal_time_sensitive and lender.get("timeSensitiveDealsAppetite")) else 0
+        existing_client = bool(r.get("existingClientOverride"))
+        existing_client_bonus = _EXISTING_CLIENT_BONUS if existing_client else 0
         scored.append({
             "lenderId": r["lenderId"],
             "institutionName": r.get("institutionName"),
-            "score": speed + priority + urgency,
+            "score": speed + priority + urgency + existing_client_bonus,
             "pinned": bool(lender.get("pinned")),
+            "existingClientOverride": existing_client,
         })
 
     scored.sort(key=lambda s: s["score"], reverse=True)
 
-    pinned_ids = [s["lenderId"] for s in scored if s["pinned"]]
-    remaining_slots = max(cap - len(pinned_ids), 0)
-    non_pinned_in_order = [s["lenderId"] for s in scored if not s["pinned"]]
-    suggested_set = set(pinned_ids) | set(non_pinned_in_order[:remaining_slots])
-    # Preserve overall score order in the final list even though pinned
-    # lenders were forced in regardless of where they'd otherwise rank.
+    # Existing-client-relationship lenders are forced in exactly like pinned
+    # ones -- a score bonus alone wouldn't *reliably* survive the cap if
+    # several high-priority lenders also matched, and the whole point of
+    # this override is that it's dependable, not just likely.
+    force_in_ids = [s["lenderId"] for s in scored if s["pinned"] or s["existingClientOverride"]]
+    remaining_slots = max(cap - len(force_in_ids), 0)
+    non_forced_in_order = [s["lenderId"] for s in scored if s["lenderId"] not in force_in_ids]
+    suggested_set = set(force_in_ids) | set(non_forced_in_order[:remaining_slots])
+    # Preserve overall score order in the final list even though forced-in
+    # lenders were included regardless of where they'd otherwise rank.
     suggested = [s["lenderId"] for s in scored if s["lenderId"] in suggested_set]
 
     return {"suggested": suggested, "scored": scored, "cap": cap}
@@ -487,7 +539,7 @@ def rank_and_cap(matched_lenders, lenders_by_id, cap=8, deal_time_sensitive=Fals
 FIXED_DIMENSION_PREFIXES = ("Aircraft category", "Geography", "Deal size", "Charter operator financing")
 
 
-def suggest_relaxations(deal_aircraft, pg_type, loan_amount, deal_ltv_fraction, lenders, is_fractional_share=False):
+def suggest_relaxations(deal_aircraft, pg_type, loan_amount, deal_ltv_fraction, lenders, is_fractional_share=False, existing_bank_relationships=None):
     """Diagnostic companion to match_lenders(), for when a deal's matched set
     is thin or zero. Finds the minimal change on each NEGOTIABLE dimension
     (recourse/PG, LTV -- things a borrower actually controls and might
@@ -514,7 +566,7 @@ def suggest_relaxations(deal_aircraft, pg_type, loan_amount, deal_ltv_fraction, 
     """
     baseline = match_lenders(
         deal_aircraft, pg_type, lenders, is_fractional_share=is_fractional_share,
-        loan_amount=loan_amount, deal_ltv_fraction=deal_ltv_fraction,
+        loan_amount=loan_amount, deal_ltv_fraction=deal_ltv_fraction, existing_bank_relationships=existing_bank_relationships,
     )
     baseline_matched_ids = set(r["lenderId"] for r in baseline["matchedLenders"])
 
@@ -524,7 +576,7 @@ def suggest_relaxations(deal_aircraft, pg_type, loan_amount, deal_ltv_fraction, 
     if pg_type != "full_pg":
         counterfactual = match_lenders(
             deal_aircraft, "full_pg", lenders, is_fractional_share=is_fractional_share,
-            loan_amount=loan_amount, deal_ltv_fraction=deal_ltv_fraction,
+            loan_amount=loan_amount, deal_ltv_fraction=deal_ltv_fraction, existing_bank_relationships=existing_bank_relationships,
         )
         new_ids = set(r["lenderId"] for r in counterfactual["matchedLenders"]) - baseline_matched_ids
         if new_ids:
@@ -548,7 +600,7 @@ def suggest_relaxations(deal_aircraft, pg_type, loan_amount, deal_ltv_fraction, 
         no_charter_aircraft["charterOperatorType"] = ""
         counterfactual = match_lenders(
             no_charter_aircraft, pg_type, lenders, is_fractional_share=is_fractional_share,
-            loan_amount=loan_amount, deal_ltv_fraction=deal_ltv_fraction,
+            loan_amount=loan_amount, deal_ltv_fraction=deal_ltv_fraction, existing_bank_relationships=existing_bank_relationships,
         )
         new_ids = set(r["lenderId"] for r in counterfactual["matchedLenders"]) - baseline_matched_ids
         if new_ids:

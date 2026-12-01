@@ -300,6 +300,7 @@ class DealSubmission(BaseModel):
     spe_guarantorType: Optional[str] = None  # "operating_co" | "individual" | "both" -- only when speType=="separate_entity"
     specSheet: Optional[dict] = None  # {base64: str, filename: str}
     documentsSummary: Optional[list] = None  # [{categoryId, label, uploaded: bool}] -- which document categories the borrower actually uploaded something to, for lender-facing pre-engagement visibility
+    existingBankRelationships: Optional[List[str]] = None  # institution names the borrower self-reported a primary banking relationship with -- matched against the live lender pool at match-time in routing_engine.py, not frozen here
     submittedDate: Optional[str] = None  # client-computed local date (YYYY-MM-DD) — server has no reliable way to know the borrower's timezone
 
 class StatusUpdate(BaseModel):
@@ -433,6 +434,7 @@ def submit_deal(request: Request, submission: DealSubmission, background_tasks: 
             "zip": personal.get("zip", ""),
             "contactName": personal.get("contactName", ""),
             "contactTitle": personal.get("contactTitle", ""),
+            "existingBankRelationships": data.get("existingBankRelationships") or [],
         })
         if data.get("borrowerType") == "private_company":
             corp_financial = data.get("financial", {})
@@ -649,6 +651,17 @@ class LenderApplication(BaseModel):
     tosVersion: Optional[str] = ""
 
 
+@app.get("/lenders/public-names")
+def get_public_lender_names():
+    """Public, unauthenticated, read-only -- institution names of approved
+    lenders ONLY (no other lender data), for the borrower wizard's existing-
+    banking-relationship typeahead. Deliberately mixed client-side with a
+    long static list of non-pool banks so a borrower can never tell which
+    names returned here are actually in the pool."""
+    names = [l.get("institutionName", "") for l in list_lenders() if l.get("status") == "approved"]
+    return {"names": [n for n in names if n]}
+
+
 @app.post("/lender-applications")
 @limiter.limit("10/hour")
 def submit_lender_application(request: Request, application: LenderApplication):
@@ -680,6 +693,7 @@ class LenderUpdate(BaseModel):
     creditAppetite: Optional[str] = None
     priorityWeight: Optional[int] = None
     pinned: Optional[bool] = None
+    existingClientPreferenceNote: Optional[str] = None  # admin-only reference note, e.g. "known to prefer existing clients" -- informational, does not drive any matching/routing logic
     aircraftCategoryAppetite: Optional[list] = None
     fractionalShareAppetite: Optional[bool] = None
     maxAircraftAgeOrigination: Optional[float] = None
@@ -845,9 +859,11 @@ def admin_get_matched_lenders(deal_id: str, user: dict = Depends(require_admin))
     # but the borrower's own stated intent (aircraftOwnership) now actually
     # reaches match_fractional() instead of being hardcoded False.
     is_fractional_share = deal.get("aircraftOwnership") == "fractional"
+    existing_bank_relationships = (deal.get("profile") or {}).get("existingBankRelationships") or []
     result = match_lenders(
         aircraft, pg_type, all_lenders, is_fractional_share=is_fractional_share,
         loan_amount=transaction.get("loanAmount"), deal_ltv_fraction=transaction.get("ltv"),
+        existing_bank_relationships=existing_bank_relationships,
     )
     lenders_by_id = {l.get("lenderId"): l for l in all_lenders}
     # Derived directly from the borrower's own stated closing/delivery date --
@@ -864,6 +880,7 @@ def admin_get_matched_lenders(deal_id: str, user: dict = Depends(require_admin))
         result["relaxations"] = suggest_relaxations(
             aircraft, pg_type, transaction.get("loanAmount"), transaction.get("ltv"),
             all_lenders, is_fractional_share=is_fractional_share,
+            existing_bank_relationships=existing_bank_relationships,
         )
     else:
         result["relaxations"] = None
