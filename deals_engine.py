@@ -843,6 +843,9 @@ def compute_guarantor_package(
     loan_amount: float,
     borrower_name: str,
     spe_guarantor_type: str = "",
+    gdscr: float = 0,
+    debt_to_ebitda: float = 0,
+    current_ratio: float = 0,
 ) -> dict:
     is_corp = borrower_type in ("corporate", "private_company", "company")
     liq_cov = round(liquid_assets / loan_amount, 2) if loan_amount > 0 else 0
@@ -867,13 +870,19 @@ def compute_guarantor_package(
             else:
                 composition = "Individual guarantor(s)"
                 pkg_type = "Full Recourse — Individual Guarantor(s)"
-            if nw_cov >= 3 and liq_cov >= 0.3:
+            # Corporate credit strength is assessed on cash-flow coverage and
+            # leverage -- not a static net-worth/liquid-assets multiple of
+            # the loan, which is a personal-guarantee framework, not a
+            # corporate one. Figures themselves live in the Entity Credit
+            # Profile cards (DSCR, leverage, current ratio); narrative here
+            # stays qualitative so it doesn't just restate those numbers.
+            if gdscr >= 2.0 and debt_to_ebitda <= 3.0 and current_ratio >= 1.5:
                 strength = "Strong"
-            elif nw_cov >= 1:
+            elif gdscr >= 1.35 and debt_to_ebitda <= 5.0:
                 strength = "Adequate"
             else:
                 strength = "Limited"
-            narrative = f"{composition}. Entity net worth coverage {nw_cov:.1f}x loan; liquid coverage {liq_cov:.2f}x."
+            narrative = f"{composition} — overall credit strength assessed as {strength.lower()}, based on debt service coverage, leverage, and liquidity."
         else:
             pkg_type   = "Corporate — Recourse Structure Not Specified"
             recourse   = "unknown"
@@ -1097,6 +1106,9 @@ def run_analysis(submission: dict) -> dict:
         debt_to_ebitda = _parse_num(debt_data.get("debtToEbitda", 0))
         if debt_to_ebitda == 0 and qualifying_income > 0:
             debt_to_ebitda = _parse_num(debt_data.get("totalDebt", 0)) / qualifying_income
+        total_current_liabilities = _parse_num(bs_data.get("totalCurrentLiabilities", 0))
+        working_capital = liquid_assets - total_current_liabilities
+        debt_to_equity = total_liabilities / stated_net_worth if stated_net_worth > 0 else 0
 
         # Corporate income normalization block
         eff_tax_rate = 0.25  # corporate effective rate
@@ -1155,9 +1167,16 @@ def run_analysis(submission: dict) -> dict:
         liquidity_ratio = liquid_assets / loan_amount if loan_amount > 0 else 0
         net_worth_coverage = stated_net_worth / loan_amount if loan_amount > 0 else 0
         leverage_ratio = total_liabilities / stated_net_worth if stated_net_worth > 0 else 0
+        debt_to_equity = leverage_ratio
+        working_capital = 0
+        current_ratio = 0
 
-    # Entity guarantee check
-    entity_guarantee = liquid_assets > loan_amount * 0.5 and liquid_assets < loan_amount
+    # Entity guarantee check -- an individual-deal concept (a supplemental
+    # affiliated-entity guarantee bridging a personal liquidity shortfall).
+    # Gated to individual deals only; a corporate borrower's own current
+    # assets should never get reinterpreted as a fabricated third-party
+    # guarantee entity.
+    entity_guarantee = (not is_corporate) and liquid_assets > loan_amount * 0.5 and liquid_assets < loan_amount
     adjusted_liquid = liquid_assets
     adjusted_liquidity_ratio = liquidity_ratio
     guarantee_entities = []
@@ -1446,27 +1465,38 @@ def run_analysis(submission: dict) -> dict:
             })
 
     # ── Guarantors ────────────────────────────────────────────────────────────
-    guarantors = [
-        {
-            "name": borrower_name,
-            "type": "Individual — Full Recourse",
-            "ownership": "N/A",
-            "netWorth": stated_net_worth,
-            "liquidAssets": liquid_assets,
-            "guaranteeType": "Full",
-            "role": f"Primary credit anchor. Net worth {net_worth_coverage:.1f}x loan coverage. Personal guarantee covers all obligations.",
-        }
-    ]
-    if guarantee_entities:
-        guarantors.append({
-            "name": "Affiliated Entity — Identity Withheld",
-            "type": "Entity — Investment Holding",
-            "ownership": "100%",
-            "netWorth": guarantee_entities[0]["entityNet"],
-            "liquidAssets": guarantee_entities[0]["contribution"],
-            "guaranteeType": "Full",
-            "role": "Entity guarantee providing additional liquidity support.",
-        })
+    # This list only ever represents an actual named individual backing a
+    # deal with their own personal financials. For a corporate borrower, the
+    # entity itself is not "an individual guarantor" -- its credit profile is
+    # already covered by the Entity Credit Profile (DSCR/leverage/liquidity)
+    # above. Today the wizard only collects a yes/no guarantee-structure
+    # answer plus a document upload for an attached individual guarantor on
+    # corporate deals -- no structured name/net-worth/liquid-assets data --
+    # so we deliberately don't fabricate a row for them here. That data gap
+    # is tracked separately; closing it is what would let a real row appear.
+    guarantors = []
+    if not is_corporate:
+        guarantors = [
+            {
+                "name": borrower_name,
+                "type": "Individual — Full Recourse",
+                "ownership": "N/A",
+                "netWorth": stated_net_worth,
+                "liquidAssets": liquid_assets,
+                "guaranteeType": "Full",
+                "role": f"Primary credit anchor. Net worth {net_worth_coverage:.1f}x loan coverage. Personal guarantee covers all obligations.",
+            }
+        ]
+        if guarantee_entities:
+            guarantors.append({
+                "name": "Affiliated Entity — Identity Withheld",
+                "type": "Entity — Investment Holding",
+                "ownership": "100%",
+                "netWorth": guarantee_entities[0]["entityNet"],
+                "liquidAssets": guarantee_entities[0]["contribution"],
+                "guaranteeType": "Full",
+                "role": "Entity guarantee providing additional liquidity support.",
+            })
 
     # ── Build income normalization block ──────────────────────────────────────
     # Prefer extracted k1Detail from document parsing if present
@@ -1614,6 +1644,8 @@ def run_analysis(submission: dict) -> dict:
             "netWorthCoverage": round(net_worth_coverage, 2),
             "leverageRatio": round(leverage_ratio, 4),
             "debtToEbitda": round(debt_to_ebitda, 2) if is_corporate else 0,
+            "debtToEquity": round(debt_to_equity, 4),
+            "workingCapital": round(working_capital) if is_corporate else 0,
             "totalCurrentAssets": round(liquid_assets) if is_corporate else 0,
             "totalCurrentLiabilities": round(_parse_num(financial.get("corporateBalanceSheet", {}).get("totalCurrentLiabilities", 0))) if is_corporate else 0,
             "tier1Assets": [
@@ -1670,7 +1702,7 @@ def run_analysis(submission: dict) -> dict:
         "guarantorPackage": compute_guarantor_package(
             pg_type, guarantor_type, principal_pg_avail,
             borrower_type, liquid_assets, stated_net_worth, loan_amount, borrower_name,
-            spe_guarantor_type,
+            spe_guarantor_type, gdscr, debt_to_ebitda, current_ratio,
         ),
         "lenderRouting": lender_routing,
         # New HNW raw-data fields — passed through from extraction/submission
