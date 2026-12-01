@@ -127,7 +127,7 @@ from typing import Any, List, Optional
 from generate_workbook import generate_workbook
 from generate_memo import generate_memo
 from deals_engine import run_analysis
-from routing_engine import match_lenders, rank_and_cap, suggest_relaxations, is_deal_time_sensitive
+from routing_engine import match_lenders, rank_and_cap, suggest_relaxations, is_deal_time_sensitive, match_existing_client
 from deals_store import (
     save_deal, load_deal, list_deals, list_deals_by_user, list_deals_admin,
     update_deal_status, save_ioi, load_iois, generate_deal_id,
@@ -1091,6 +1091,7 @@ def get_deals(lender: dict = Depends(get_current_lender)):
             if d.get("status") not in IDENTITY_REVEALED_STATUSES:
                 analysis = _redact_analysis_identity(analysis)
             analysis = _strip_internal_rating(analysis)
+            existing_relationships = (d.get("profile") or {}).get("existingBankRelationships") or []
             queue.append({
                 "id": d.get("dealId"),
                 "anonId": _anon_id(d.get("dealId", "")),
@@ -1106,6 +1107,10 @@ def get_deals(lender: dict = Depends(get_current_lender)):
                 "criticalFlags": d.get("criticalFlags", 0),
                 "ioiCount": d.get("ioiCount", 0),
                 "analysis": analysis,
+                # Never reveals WHICH institution the borrower named -- from
+                # this lender's own perspective it's only ever "your
+                # institution," so no identity leak either way.
+                "existingClientRelationship": match_existing_client(lender.get("institutionName"), existing_relationships),
             })
         return {"deals": queue, "count": len(queue)}
     except Exception as e:
@@ -1161,6 +1166,14 @@ def get_deal(deal_id: str, lender: dict = Depends(get_current_lender)):
     if result.get("status") not in IDENTITY_REVEALED_STATUSES:
         result["analysis"] = _redact_analysis_identity(result.get("analysis"))
     result["analysis"] = _strip_internal_rating(result.get("analysis"))
+    # The raw existingBankRelationships list names every institution the
+    # borrower reported, not just this lender's -- never send that as-is.
+    # Only the computed yes/no, scoped to THIS lender's own institution,
+    # ever reaches a lender.
+    existing_relationships = (result.get("profile") or {}).get("existingBankRelationships") or []
+    if "profile" in result and isinstance(result["profile"], dict):
+        result["profile"] = {k: v for k, v in result["profile"].items() if k != "existingBankRelationships"}
+    result["existingClientRelationship"] = match_existing_client(lender.get("institutionName"), existing_relationships)
     return result
 
 
