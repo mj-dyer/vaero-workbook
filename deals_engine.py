@@ -837,7 +837,7 @@ def compute_guarantor_package(
     pg_type: str,
     guarantor_type: str,
     principal_pg_avail: str,
-    borrower_type: str,
+    is_corp: bool,
     liquid_assets: float,
     net_worth: float,
     loan_amount: float,
@@ -847,7 +847,10 @@ def compute_guarantor_package(
     debt_to_ebitda: float = 0,
     current_ratio: float = 0,
 ) -> dict:
-    is_corp = borrower_type in ("corporate", "private_company", "company")
+    # is_corp is the caller's already-computed credit-basis flag (run_analysis's
+    # `is_corporate`), not a fresh read of raw borrower_type -- a corporate
+    # borrower with spe_guarantor_type=="individual" has is_corp False here,
+    # so it correctly falls into the individual-guarantee branch below.
     liq_cov = round(liquid_assets / loan_amount, 2) if loan_amount > 0 else 0
     nw_cov  = round(net_worth / loan_amount, 2) if loan_amount > 0 else 0
 
@@ -1065,7 +1068,17 @@ def run_analysis(submission: dict) -> dict:
         except (ValueError, TypeError):
             return 0.0
 
-    is_corporate = borrower_type in ("private_company", "corporate", "company")
+    # A corporate borrower who selects "Individual Guarantor(s)" (entity
+    # providing no recourse at all) is almost always a shell SPE formed just
+    # to title the aircraft -- there's no operating business to underwrite.
+    # The credit basis is entirely personal, so the whole analysis pivots to
+    # the individual/HNWI pipeline even though the legal borrower is still a
+    # company. "operating_co" and "both" keep full corporate treatment,
+    # since the entity is a real credit source in those cases.
+    is_corporate = (
+        borrower_type in ("private_company", "corporate", "company")
+        and spe_guarantor_type != "individual"
+    )
     variance_flag = False
     income_declining = False
 
@@ -1466,19 +1479,21 @@ def run_analysis(submission: dict) -> dict:
 
     # ── Guarantors ────────────────────────────────────────────────────────────
     # This list only ever represents an actual named individual backing a
-    # deal with their own personal financials. For a corporate borrower, the
-    # entity itself is not "an individual guarantor" -- its credit profile is
-    # already covered by the Entity Credit Profile (DSCR/leverage/liquidity)
-    # above. Today the wizard only collects a yes/no guarantee-structure
-    # answer plus a document upload for an attached individual guarantor on
-    # corporate deals -- no structured name/net-worth/liquid-assets data --
-    # so we deliberately don't fabricate a row for them here. That data gap
-    # is tracked separately; closing it is what would let a real row appear.
+    # deal with their own personal financials -- never the entity itself
+    # (the entity's credit profile is the DSCR/leverage/liquidity cards
+    # above, when the entity is actually part of the credit basis). When a
+    # corporate borrower selects "Individual Guarantor(s)" (is_corporate is
+    # already False for that case -- see above), borrower_name is still the
+    # legal entity name, so the guarantor's own name comes from the
+    # Authorized Contact field collected on every corporate application
+    # instead. "Operating Company" / "Both" never reach this branch, so no
+    # row is fabricated for an entity that isn't a person.
     guarantors = []
     if not is_corporate:
+        guarantor_display_name = personal.get("contactName") or borrower_name
         guarantors = [
             {
-                "name": borrower_name,
+                "name": guarantor_display_name,
                 "type": "Individual — Full Recourse",
                 "ownership": "N/A",
                 "netWorth": stated_net_worth,
@@ -1557,6 +1572,12 @@ def run_analysis(submission: dict) -> dict:
         "borrowerName": borrower_name,
         "borrowerEmail": email,
         "dealType": borrower_type,
+        # Credit-basis flag, distinct from `dealType` (the legal borrower's
+        # entity type). A corporate borrower with an individual-only
+        # guarantee structure has `dealType=="private_company"` but
+        # `isCorporateCredit==False` -- frontends should branch tab
+        # layout/metrics on this, not on `dealType`.
+        "isCorporateCredit": is_corporate,
         "aircraft": {
             "description": aircraft_description,
             "serialNumber": aircraft_serial or "TBD",
@@ -1701,7 +1722,7 @@ def run_analysis(submission: dict) -> dict:
         "guarantors": guarantors,
         "guarantorPackage": compute_guarantor_package(
             pg_type, guarantor_type, principal_pg_avail,
-            borrower_type, liquid_assets, stated_net_worth, loan_amount, borrower_name,
+            is_corporate, liquid_assets, stated_net_worth, loan_amount, borrower_name,
             spe_guarantor_type, gdscr, debt_to_ebitda, current_ratio,
         ),
         "lenderRouting": lender_routing,
