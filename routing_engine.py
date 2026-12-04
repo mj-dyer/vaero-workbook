@@ -332,7 +332,11 @@ def match_lenders(deal_aircraft, pg_type, lenders, is_fractional_share=False,
     aircraft_condition = deal_aircraft.get("aircraftCondition", "")
     construction_financing_needed = deal_aircraft.get("constructionFinancingNeeded", "")
     hangar_ident = deal_aircraft.get("hangarIdent", "")
-    deal_state = resolve_state(hangar_ident)
+    # baseState is the dropdown-selected, already-clean 2-letter code used
+    # when the borrower gave City/State instead of an airport code -- falls
+    # back to it only when there's no airport code to resolve from, since
+    # an airport code (when present) is the more precise source.
+    deal_state = resolve_state(hangar_ident) or (deal_aircraft.get("baseState") or "").strip().upper() or None
 
     # Platform floor short-circuits before any per-lender evaluation -- this
     # isn't a lender-by-lender eligibility question, it's a blanket "Vaero

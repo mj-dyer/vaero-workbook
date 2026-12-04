@@ -1398,7 +1398,35 @@ def run_analysis(submission: dict) -> dict:
         })
 
     # ── Liquidity flag ────────────────────────────────────────────────────
-    if liquid_assets < loan_amount:
+    # Corporate liquidity is assessed against short-term obligations (current
+    # ratio), not against this specific loan's size -- a healthy operating
+    # company isn't expected to hold the full loan amount in cash, which is
+    # a personal-guarantee framing, not a corporate one. Same pattern as the
+    # Guarantors tab narrative rework (#130): factual coverage figures, no
+    # "economic backstop" language that was really written for an individual
+    # guarantor's net worth.
+    if is_corporate:
+        if current_ratio < 1.5:
+            liq_raw = "CRITICAL" if current_ratio < 1.0 else "MATERIAL"
+            other_clean = int(gdscr_clean) + int(ltv_clean)
+            severity = _offset_severity(liq_raw, other_clean)
+            offsetting_bits = []
+            if gdscr_clean: offsetting_bits.append(f"{gdscr_label} ({gdscr:.2f}x)")
+            if ltv_clean: offsetting_bits.append(f"LTV ({ltv_vs_fmv*100:.1f}% vs FMV)")
+            note = _offset_note(liq_raw, severity, offsetting_bits)
+            flags.append({
+                "severity": severity,
+                "rawSeverity": liq_raw,
+                "code": "FLAG-2",
+                "title": f"Current ratio below target — {current_ratio:.2f}x",
+                "detail": (
+                    f"Current assets of {liquid_assets:,.0f} represent {current_ratio:.2f}x current "
+                    f"liabilities of {total_current_liabilities:,.0f}."
+                ) + note,
+                "mitigant": f"Working capital of {working_capital:,.0f}.",
+                "action": "Confirm current asset composition and seasonality of working capital.",
+            })
+    elif liquid_assets < loan_amount:
         liq_raw = "CRITICAL" if liquidity_ratio < 0.5 else "MATERIAL"
         other_clean = int(gdscr_clean) + int(ltv_clean)
         severity = _offset_severity(liq_raw, other_clean)

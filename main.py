@@ -419,6 +419,15 @@ def submit_deal(request: Request, submission: DealSubmission, background_tasks: 
         # Inject fields not derived by the analysis engine
         if aircraft.get("hangarIdent"):
             analysis.setdefault("aircraft", {})["hangarIdent"] = aircraft["hangarIdent"]
+        # baseCity is passive/display-only -- never used for routing, so a
+        # misspelling is harmless. baseState is the authoritative dropdown
+        # value the routing engine actually gates geography on when no
+        # airport code was given. baseCityState (legacy combined free-text
+        # field) is kept for deals submitted before this split existed.
+        if aircraft.get("baseCity"):
+            analysis.setdefault("aircraft", {})["baseCity"] = aircraft["baseCity"]
+        if aircraft.get("baseState"):
+            analysis.setdefault("aircraft", {})["baseState"] = aircraft["baseState"]
         if aircraft.get("baseCityState"):
             analysis.setdefault("aircraft", {})["baseCityState"] = aircraft["baseCityState"]
         # run_analysis() only extracts firstName/lastName/email out of `personal`
@@ -489,7 +498,10 @@ def submit_deal(request: Request, submission: DealSubmission, background_tasks: 
             "nwCoverage": analysis["balanceSheet"]["netWorthCoverage"],
             "flagCount": len(analysis["flags"]),
             "criticalFlags": len([f for f in analysis["flags"] if f.get("severity") == "CRITICAL"]),
-            "aircraftBase": " — ".join(filter(None, [aircraft.get("hangarIdent", ""), aircraft.get("baseCityState", "")])),
+            "aircraftBase": " — ".join(filter(None, [
+                aircraft.get("hangarIdent", ""),
+                ", ".join(filter(None, [aircraft.get("baseCity", ""), aircraft.get("baseState", "")])) or aircraft.get("baseCityState", ""),
+            ])),
             "dealType": data.get("borrowerType", "individual"),
             "analysis": analysis,
             "transactionType": data.get("transactionType", "purchase"),
@@ -943,6 +955,21 @@ def admin_list_deals(user: dict = Depends(require_admin)):
                 "createdAt": d.get("_createdAt"),
                 "updatedAt": d.get("_updatedAt"),
                 "analysis": analysis,
+                # Control Tower's DealDetail renders straight from this list
+                # response (no separate per-deal fetch) -- these were missing
+                # entirely, so every tab reading d.profile/d.loanPrefs/etc.
+                # (Contact Info, Profile, Collateral's borrower-structure
+                # card) silently rendered against {} regardless of what was
+                # actually submitted.
+                "profile": d.get("profile", {}),
+                "borrowerProfile": d.get("borrowerProfile", {}),
+                "loanPrefs": d.get("loanPrefs", {}),
+                "pgType": d.get("pgType", ""),
+                "guarantorType": d.get("guarantorType", ""),
+                "principalPGAvailable": d.get("principalPGAvailable", ""),
+                "borrowerType": d.get("borrowerType", "individual"),
+                "aircraftBase": d.get("aircraftBase", ""),
+                "hasSpecSheet": bool(d.get("specSheet")),
             })
         return {"deals": queue, "count": len(queue)}
     except Exception as e:
@@ -1187,6 +1214,20 @@ def get_deal(deal_id: str, lender: dict = Depends(get_current_lender)):
 
 @app.get("/deals/{deal_id}/spec")
 def get_deal_spec(deal_id: str, lender: dict = Depends(get_current_lender)):
+    deal = load_deal(deal_id)
+    if not deal:
+        raise HTTPException(status_code=404, detail=f"Deal {deal_id} not found")
+    spec = deal.get("specSheet")
+    if not spec:
+        raise HTTPException(status_code=404, detail="No spec sheet on file for this deal")
+    return spec
+
+
+@app.get("/admin/deals/{deal_id}/spec")
+def admin_get_deal_spec(deal_id: str, user: dict = Depends(require_admin)):
+    """Admin equivalent of GET /deals/{deal_id}/spec -- the lender-only route
+    rejects an admin bearer token outright, so Control Tower's Collateral
+    tab needs its own path to the same spec sheet."""
     deal = load_deal(deal_id)
     if not deal:
         raise HTTPException(status_code=404, detail=f"Deal {deal_id} not found")
