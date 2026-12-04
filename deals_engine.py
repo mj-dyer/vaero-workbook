@@ -833,6 +833,34 @@ def composite_to_rating(composite: float) -> tuple:
 
 # ── Guarantor package analysis ────────────────────────────────────────────────
 
+def _join_and(items: list) -> str:
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
+
+def _driver_sentence(concepts: list) -> str:
+    """Factual, relative comparison of named metrics already shown as cards
+    elsewhere -- never a verdict on whether the numbers are "good enough."
+    `concepts` is [(label, passes_its_own_threshold), ...]. Only ever states
+    which named concepts are comparatively carrying the profile vs. which are
+    comparatively lagging; stays neutral when there's no real split."""
+    strong = [label for label, ok in concepts if ok]
+    weak = [label for label, ok in concepts if not ok]
+    if not strong or not weak:
+        return "Credit metrics are broadly consistent across this profile."
+    strong_verb = "is" if len(strong) == 1 else "are"
+    weak_verb = "is" if len(weak) == 1 else "are"
+    strong_noun = "element" if len(strong) == 1 else "elements"
+    sentence = (
+        f"{_join_and(strong)} {strong_verb} the strongest {strong_noun} of this profile; "
+        f"{_join_and(weak)} {weak_verb} comparatively weaker."
+    )
+    return sentence[0].upper() + sentence[1:]
+
+
 def compute_guarantor_package(
     pg_type: str,
     guarantor_type: str,
@@ -846,6 +874,7 @@ def compute_guarantor_package(
     gdscr: float = 0,
     debt_to_ebitda: float = 0,
     current_ratio: float = 0,
+    debt_to_equity: float = 0,
 ) -> dict:
     # is_corp is the caller's already-computed credit-basis flag (run_analysis's
     # `is_corporate`), not a fresh read of raw borrower_type -- a corporate
@@ -877,15 +906,29 @@ def compute_guarantor_package(
             # leverage -- not a static net-worth/liquid-assets multiple of
             # the loan, which is a personal-guarantee framework, not a
             # corporate one. Figures themselves live in the Entity Credit
-            # Profile cards (DSCR, leverage, current ratio); narrative here
-            # stays qualitative so it doesn't just restate those numbers.
+            # Profile cards (DSCR, leverage, current ratio, debt-to-equity).
             if gdscr >= 2.0 and debt_to_ebitda <= 3.0 and current_ratio >= 1.5:
                 strength = "Strong"
             elif gdscr >= 1.35 and debt_to_ebitda <= 5.0:
                 strength = "Adequate"
             else:
                 strength = "Limited"
-            narrative = f"{composition} — overall credit strength assessed as {strength.lower()}, based on debt service coverage, leverage, and liquidity."
+            # Narrative states (1) who's actually on the hook, in plain
+            # recourse terms, and (2) which named metrics are comparatively
+            # carrying vs. lagging the profile -- never restates the figures
+            # or the strength badge itself, and never says the numbers are
+            # "sufficient" or "good" (that would read as an underwriting
+            # recommendation, which Vaero doesn't make).
+            if spe_guarantor_type == "both":
+                structure_sentence = "The operating company is the primary source of repayment, with an individual guarantor providing secondary recourse."
+            else:
+                structure_sentence = "The operating company is the sole source of repayment on this transaction."
+            driver_sentence = _driver_sentence([
+                ("debt service coverage", gdscr >= 2.0),
+                ("liquidity", current_ratio >= 1.5),
+                ("leverage", debt_to_ebitda <= 3.0 and debt_to_equity <= 1.0),
+            ])
+            narrative = f"{structure_sentence} {driver_sentence}"
         else:
             pkg_type   = "Corporate — Recourse Structure Not Specified"
             recourse   = "unknown"
@@ -907,18 +950,24 @@ def compute_guarantor_package(
         else:
             # Full recourse
             recourse = "full_recourse"
+            # "The guarantor" (never "the borrower") in the structure
+            # sentence below -- accurate whether the guarantor and the
+            # legal borrower are the same person (a true individual deal)
+            # or not (a corporate borrower whose sole recourse is an
+            # individual PG, which pivots into this same branch -- see
+            # is_corporate in run_analysis).
             if guarantor_type == "spouse":
                 composition = "Individual + Spouse / Partner"
                 pkg_type    = "Full Recourse — Individual + Spouse"
-                multi_note  = "Borrower and spouse/partner co-guarantor presents maximum personal recourse coverage."
+                structure_sentence = "The guarantor and spouse/partner jointly provide a full personal guarantee on this transaction."
             elif guarantor_type == "unrelated":
                 composition = "Individual + Co-Guarantor(s)"
                 pkg_type    = "Full Recourse — Multiple Guarantors"
-                multi_note  = "Multi-guarantor structure — borrower plus one or more unrelated co-guarantors."
+                structure_sentence = "The guarantor and co-guarantor(s) jointly provide a full personal guarantee on this transaction."
             else:
                 composition = "Individual guarantor"
                 pkg_type    = "Full Recourse — Individual Guarantor"
-                multi_note  = ""
+                structure_sentence = "The guarantor provides a full personal guarantee on this transaction."
 
             if nw_cov >= 5 and liq_cov >= 0.5:
                 strength = "Strong"
@@ -927,10 +976,15 @@ def compute_guarantor_package(
             else:
                 strength = "Limited"
 
-            cov_note = f"Net worth coverage {nw_cov:.1f}x loan; liquid coverage {liq_cov:.2f}x loan."
-            narrative = f"Full personal guarantee — {composition.lower()}. {cov_note}"
-            if multi_note:
-                narrative += f" {multi_note}"
+            # Same mechanism as the corporate branch above: a factual,
+            # relative comparison of the two coverage figures already
+            # shown as cards elsewhere, never a verdict on whether they're
+            # sufficient.
+            driver_sentence = _driver_sentence([
+                ("net worth coverage", nw_cov >= 5),
+                ("liquid coverage", liq_cov >= 0.5),
+            ])
+            narrative = f"{structure_sentence} {driver_sentence}"
 
     return {
         "packageType":       pkg_type,
@@ -1723,7 +1777,7 @@ def run_analysis(submission: dict) -> dict:
         "guarantorPackage": compute_guarantor_package(
             pg_type, guarantor_type, principal_pg_avail,
             is_corporate, liquid_assets, stated_net_worth, loan_amount, borrower_name,
-            spe_guarantor_type, gdscr, debt_to_ebitda, current_ratio,
+            spe_guarantor_type, gdscr, debt_to_ebitda, current_ratio, debt_to_equity,
         ),
         "lenderRouting": lender_routing,
         # New HNW raw-data fields — passed through from extraction/submission
