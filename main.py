@@ -354,7 +354,7 @@ def health():
 
 
 @app.post("/workbook")
-def generate(req: WorkbookRequest):
+def generate(req: WorkbookRequest, lender: dict = Depends(get_current_lender)):
     try:
         analysis = req.analysis
         with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
@@ -378,7 +378,7 @@ def generate(req: WorkbookRequest):
 
 
 @app.post("/memo")
-def generate_credit_memo(req: MemoRequest):
+def generate_credit_memo(req: MemoRequest, lender: dict = Depends(get_current_lender)):
     try:
         analysis = req.analysis
         content = generate_memo(
@@ -1165,6 +1165,14 @@ def get_deal(deal_id: str, lender: dict = Depends(get_current_lender)):
     result.pop("specSheet", None)
     if result.get("status") not in IDENTITY_REVEALED_STATUSES:
         result["analysis"] = _redact_analysis_identity(result.get("analysis"))
+        # borrowerProfile.narrative is a free-text, AI-researched bio (built
+        # from a borrower-supplied website/LinkedIn URL) -- the literal
+        # name-substitution _redact_analysis_identity does for `analysis`
+        # isn't reliable for prose that can identify the borrower without
+        # ever repeating their name, so suppress it outright pre-IOI rather
+        # than attempt a partial redaction.
+        if isinstance(result.get("borrowerProfile"), dict):
+            result["borrowerProfile"] = {k: v for k, v in result["borrowerProfile"].items() if k != "narrative"}
     result["analysis"] = _strip_internal_rating(result.get("analysis"))
     # The raw existingBankRelationships list names every institution the
     # borrower reported, not just this lender's -- never send that as-is.
