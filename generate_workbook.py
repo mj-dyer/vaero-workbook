@@ -1,5 +1,5 @@
 """
-AireLogix Underwriting Workbook Generator — v2.0
+Vaero Underwriting Workbook Generator — v2.0
 9-tab structure per v1.7 methodology
 """
 
@@ -188,8 +188,8 @@ def _tab_dashboard(wb, a):
     _row_r(r2, "Purchase Price", tx.get("purchasePrice",0), "dollar", True); r2+=1
     _row_r(r2, "Loan Amount", tx.get("loanAmount",0), "dollar"); r2+=1
     _row_r(r2, "LTV (vs Purchase Price)", tx.get("ltv",0), "pct"); r2+=1
-    _row_r(r2, "LTV (vs AireLogix FMV)", tx.get("ltvVsFMV",0), "pct"); r2+=1
-    _row_r(r2, "AireLogix Est. FMV", col.get("fmv_curve",0), "dollar"); r2+=1
+    _row_r(r2, "LTV (vs Vaero FMV)", tx.get("ltvVsFMV",0), "pct"); r2+=1
+    _row_r(r2, "Vaero Est. FMV", col.get("fmv_curve",0), "dollar"); r2+=1
     _row_r(r2, "Illustrative Rate", tx.get("illustrativeRate",0), "pct"); r2+=1
     _row_r(r2, "Term (Months)", tx.get("termMonths",0), "int"); r2+=1
     _row_r(r2, "Est. Monthly Payment", tx.get("monthlyPayment",0), "dollar", True); r2+=1
@@ -398,7 +398,7 @@ def _tab_debt_service(wb, a):
     _row(ws, r, "Loan Amount", tx.get("loanAmount",0), bold=True); r+=1
     _row(ws, r, "Down Payment", tx.get("purchasePrice",0) - tx.get("loanAmount",0)); r+=1
     _row(ws, r, "LTV (vs Purchase Price)", tx.get("ltv",0), "pct"); r+=1
-    _row(ws, r, "LTV (vs AireLogix FMV)", tx.get("ltvVsFMV",0), "pct"); r+=1
+    _row(ws, r, "LTV (vs Vaero FMV)", tx.get("ltvVsFMV",0), "pct"); r+=1
     _spacer(ws, r); r+=1
     _row(ws, r, "Illustrative Rate", tx.get("illustrativeRate",0), "pct"); r+=1
     _row(ws, r, "Rate Basis", tx.get("rateNote",""), "text"); r+=1
@@ -594,15 +594,15 @@ def _tab_collateral(wb, a):
     _spacer(ws, r); r+=1
 
     _header_row(ws, r, "VALUATION", 4); r+=1
-    _row(ws, r, "Curve Used", col.get("curveName","AireLogix Curve"), "text"); r+=1
-    _row(ws, r, "AireLogix Est. FMV", fmv, bold=True,
+    _row(ws, r, "Curve Used", col.get("curveName","Vaero Curve"), "text"); r+=1
+    _row(ws, r, "Vaero Est. FMV", fmv, bold=True,
          val_color=GREEN); r+=1
     _row(ws, r, "Purchase Price", col.get("fmv_purchase_price",0) or tx.get("purchasePrice",0)); r+=1
     pp_vs_fmv = (col.get("fmv_purchase_price",0) / fmv - 1) if fmv else 0
     pp_color = GREEN if abs(pp_vs_fmv) < 0.05 else AMBER if abs(pp_vs_fmv) < 0.15 else RED
     _row(ws, r, "Purchase Price vs FMV", pp_vs_fmv, "pct", val_color=pp_color); r+=1
     _row(ws, r, "Loan Amount", loan); r+=1
-    _row(ws, r, "LTV vs AireLogix FMV", col.get("ltv_on_curve_fmv",0)/100, "pct", bold=True); r+=1
+    _row(ws, r, "LTV vs Vaero FMV", col.get("ltv_on_curve_fmv",0)/100, "pct", bold=True); r+=1
     _row(ws, r, "LTV vs Purchase Price", col.get("ltv_on_purchase_price",0)/100, "pct"); r+=1
     _spacer(ws, r); r+=1
 
@@ -842,7 +842,7 @@ def _tab_corp_ebitda(wb, a):
         ws.row_dimensions[r].height = 16; r += 1
 
     _spacer(ws, r); r += 1
-    _header_row(ws, r, "QUALIFYING EBITDA", 4); r += 1
+    _header_row(ws, r, "EBITDA (LOWER OF TWO YEARS)", 4); r += 1
     _row(ws, r, "Governing Year EBITDA (Lower of Two)", qualifying, bold=True, val_color=GREEN); r += 1
     var = inc.get("variancePct", 0)
     var_color = GREEN if abs(var) <= 15 else AMBER if abs(var) <= 25 else RED
@@ -851,7 +851,7 @@ def _tab_corp_ebitda(wb, a):
 
     # Corporate DSCR
     _header_row(ws, r, "CORPORATE DSCR", 4); r += 1
-    _row(ws, r, "Qualifying EBITDA", qualifying, bold=True); r += 1
+    _row(ws, r, "EBITDA (Lower of Two Years)", qualifying, bold=True); r += 1
     _row(ws, r, "Total Pro Forma Annual D/S", tx.get("totalProFormaDS", 0)); r += 1
     gdscr = gd.get("gdscr", 0)
     gdscr_color = GREEN if gdscr >= 2.4 else AMBER if gdscr >= 1.2 else RED
@@ -934,7 +934,7 @@ def _tab_corp_debt_stack(wb, a):
     # EBITDA coverage
     _header_row(ws, r, "EBITDA COVERAGE", 3); r += 1
     qualifying = inc.get("qualifyingIncome", 0)
-    _row(ws, r, "Qualifying EBITDA", qualifying, bold=True); r += 1
+    _row(ws, r, "EBITDA (Lower of Two Years)", qualifying, bold=True); r += 1
     _row(ws, r, "Total Pro Forma D/S", tx.get("totalProFormaDS", 0)); r += 1
     gdscr = gd.get("gdscr", 0)
     gdscr_color = GREEN if gdscr >= 2.4 else AMBER if gdscr >= 1.2 else RED

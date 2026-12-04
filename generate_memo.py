@@ -1,7 +1,8 @@
 """
-AireLogix Credit Memo Generator
+Vaero Credit Memo Generator
 One-page institutional-grade Word document for lender distribution.
 """
+from datetime import datetime
 from io import BytesIO
 from docx import Document
 from docx.shared import Pt, RGBColor, Inches
@@ -103,7 +104,15 @@ def generate_memo(analysis: dict, loan_prefs: dict = None,
 
     is_corp = a.get("dealType") in ("private_company", "corporate", "company")
     borrower_name  = a.get("borrowerName", "Identity Withheld")
-    analysis_date  = a.get("analysisDate", "")
+    # Stored as YYYY-MM-DD (sortable, used elsewhere for filenames/display) --
+    # reformat to mm/dd/yyyy only here, at the point this specific document
+    # displays it, rather than changing the stored format everywhere else
+    # that reads analysisDate.
+    _raw_date = a.get("analysisDate", "")
+    try:
+        analysis_date = datetime.strptime(_raw_date, "%Y-%m-%d").strftime("%m/%d/%Y")
+    except (ValueError, TypeError):
+        analysis_date = _raw_date
     deal_id        = a.get("applicationId", "")
 
     aircraft_str   = (ac.get("description") or
@@ -128,7 +137,7 @@ def generate_memo(analysis: dict, loan_prefs: dict = None,
     # ── Masthead ──────────────────────────────────────────────────────────────
     p = doc.add_paragraph()
     p.paragraph_format.space_after = Pt(2)
-    r = p.add_run("AIRELOGIX")
+    r = p.add_run("VAERO FINANCE")
     r.bold = True; r.font.size = Pt(14); r.font.name = "Calibri"; r.font.color.rgb = GOLD
     r2 = p.add_run("  ·  CONFIDENTIAL CREDIT PACKAGE")
     r2.font.size = Pt(8); r2.font.name = "Calibri"; r2.font.color.rgb = STEEL
@@ -241,7 +250,7 @@ def generate_memo(analysis: dict, loan_prefs: dict = None,
             (f"Revenue — {y2}",              _fmtd(inc.get("revenueYear2", 0))),
             (f"EBITDA — {y1}",               _fmtd(inc.get("year1Total", 0))),
             (f"EBITDA — {y2}",               _fmtd(inc.get("year2Total", 0))),
-            ("Qualifying EBITDA (Lower Yr)", _fmtd(inc.get("qualifyingIncome", 0))),
+            ("EBITDA (Lower of Two Years)",  _fmtd(inc.get("qualifyingIncome", 0))),
             ("EBITDA / Debt Service",        _fmtx(gd.get("gdscr", 0))),
             ("Financial Statement Quality",  (inc.get("financialStatementQuality") or "—").title()),
             ("",                             ""),
@@ -323,6 +332,7 @@ def generate_memo(analysis: dict, loan_prefs: dict = None,
             hr = hc.paragraphs[0].add_run(hdr_txt)
             hr.bold = True; hr.font.size = Pt(8.5); hr.font.name = "Calibri"
 
+        any_row_succeeded = False
         for term_mo in [60, 84, 120, 180]:
             try:
                 balloon   = get_balloon(fmv, loan_amt, int(ac_year), int(aftt),
@@ -339,8 +349,21 @@ def generate_memo(analysis: dict, loan_prefs: dict = None,
                 for ci, val in enumerate(vals):
                     run = row_cells[ci].paragraphs[0].add_run(val)
                     run.font.size = Pt(9); run.font.name = "Calibri"
+                any_row_succeeded = True
             except Exception:
                 pass
+        if not any_row_succeeded:
+            # Previously failed silently per-term, leaving just the header
+            # row with no visible explanation that anything was wrong.
+            pn = doc.add_paragraph()
+            rn = pn.add_run("Balloon payment estimates unavailable for this aircraft type/vintage combination.")
+            rn.italic = True; rn.font.size = Pt(8); rn.font.name = "Calibri"
+    elif loan_amt:
+        # fmv or ac_year missing -- previously this whole section just
+        # didn't render, with nothing to explain why.
+        pn = doc.add_paragraph()
+        rn = pn.add_run("Estimated balloon payments unavailable — missing FMV or aircraft year data for this deal.")
+        rn.italic = True; rn.font.size = Pt(8); rn.font.name = "Calibri"
 
     # ── Flags ─────────────────────────────────────────────────────────────────
     flags = a.get("flags", [])
@@ -368,7 +391,7 @@ def generate_memo(analysis: dict, loan_prefs: dict = None,
     pf.paragraph_format.space_before = Pt(16)
     rf = pf.add_run(
         "This document is confidential and intended solely for the credentialed lender institution "
-        "to which it has been delivered. Prepared by AireLogix Aviation Finance Intelligence."
+        "to which it has been delivered. Prepared by Vaero Aviation Finance Intelligence."
     )
     rf.italic = True; rf.font.size = Pt(7.5); rf.font.name = "Calibri"; rf.font.color.rgb = STEEL
 

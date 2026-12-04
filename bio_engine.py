@@ -1,5 +1,5 @@
 """
-AireLogix Bio Engine — Autonomous borrower research and profile synthesis.
+Vaero Bio Engine — Autonomous borrower research and profile synthesis.
 Fires as a FastAPI BackgroundTask immediately after deal submission.
 Uses Claude with a fetch_url tool to autonomously research borrower profiles
 from public web sources, then synthesizes a narrative for the lender portal.

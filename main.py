@@ -1,5 +1,5 @@
 """
-AireLogix API v0.2
+Vaero API v0.2
 FastAPI -- workbook generation + deal management
 """
 
@@ -140,7 +140,7 @@ from deals_store import (
 )
 from bio_engine import generate_bio
 
-app = FastAPI(title="AireLogix API", version="0.2.0")
+app = FastAPI(title="Vaero API", version="0.2.0")
 
 ALLOWED_ORIGINS = [
     "https://vaerofinance.com",
@@ -350,7 +350,7 @@ class IOISubmission(BaseModel):
 
 @app.get("/")
 def health():
-    return {"status": "ok", "service": "AireLogix API", "version": "0.2.0"}
+    return {"status": "ok", "service": "Vaero API", "version": "0.2.0"}
 
 
 @app.post("/workbook")
@@ -367,7 +367,7 @@ def generate(req: WorkbookRequest, lender: dict = Depends(get_current_lender)):
         borrower = re.sub(r"[^a-zA-Z0-9]", "_", borrower).strip("_")
         borrower = re.sub(r"_+", "_", borrower) or "Deal"
         date = re.sub(r"[^a-zA-Z0-9-]", "", analysis.get("analysisDate", "draft"))
-        filename = f"AireLogix_UW_Workbook_{borrower}_{date}.xlsx"
+        filename = f"Vaero_UW_Workbook_{borrower}_{date}.xlsx"
         return StreamingResponse(
             io.BytesIO(content),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -390,7 +390,7 @@ def generate_credit_memo(req: MemoRequest, lender: dict = Depends(get_current_le
         borrower = re.sub(r"[^a-zA-Z0-9]", "_", borrower).strip("_")
         borrower = re.sub(r"_+", "_", borrower) or "Deal"
         date = re.sub(r"[^a-zA-Z0-9-]", "", analysis.get("analysisDate", "draft"))
-        filename = f"AireLogix_Credit_Memo_{borrower}_{date}.docx"
+        filename = f"Vaero_Credit_Memo_{borrower}_{date}.docx"
         return StreamingResponse(
             io.BytesIO(content),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1088,6 +1088,15 @@ def _redact_analysis_identity(analysis):
 
     redacted = scrub(analysis)
     redacted["borrowerEmail"] = ""
+    # incomeNormalization.entityName can hold a borrower-entered entity
+    # name distinct from borrowerName (e.g. a separate holding entity) --
+    # the generic substring scrub above only catches it when the two
+    # strings happen to match, so force it explicitly rather than rely on
+    # that coincidence. This is what reached the UW Workbook's Revenue &
+    # EBITDA tab unredacted.
+    if isinstance(redacted.get("incomeNormalization"), dict) and redacted["incomeNormalization"].get("entityName"):
+        redacted["incomeNormalization"] = dict(redacted["incomeNormalization"])
+        redacted["incomeNormalization"]["entityName"] = placeholder
     return redacted
 
 
@@ -1168,9 +1177,9 @@ def get_my_deal(user: dict = Depends(get_current_user)):
             "aircraft": analysis.get("aircraft", {}),
             "documents": [],
             "contact": {
-                "name": "AireLogix Team",
+                "name": "Vaero Finance Team",
                 "title": "Originations",
-                "email": "originations@airelogix.com",
+                "email": "originations@vaerofinance.com",
                 "phone": "(612) 555-0100",
             },
         }
@@ -1677,7 +1686,7 @@ def _map_section11_to_analysis(s11: dict) -> dict:
             "estimatedFMV": col.get("fmv_curve", col.get("fmv_used", 0)),
             "ltv_on_curve_fmv": round(col.get("ltv_on_curve_fmv", 0) * 100, 1) if col.get("ltv_on_curve_fmv", 0) < 1 else col.get("ltv_on_curve_fmv", 0),
             "ltv_on_purchase_price": round(dp.get("ltv", 0) * 100, 1) if dp.get("ltv", 0) < 1 else dp.get("ltv", 0),
-            "curveName": col.get("curve_name", "AireLogix Curve"),
+            "curveName": col.get("curve_name", "Vaero Curve"),
         },
 
         "transaction": {

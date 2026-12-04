@@ -1,5 +1,5 @@
 """
-AireLogix Deal Store — PostgreSQL backend using pg8000 (pure Python, no native deps).
+Vaero Deal Store — PostgreSQL backend using pg8000 (pure Python, no native deps).
 Uses Railway DATABASE_URL env var. Falls back to JSON files if not set.
 """
 
@@ -1084,7 +1084,7 @@ CALLOWAY_DEMO = {
             "ltvVsPurchasePrice": 88.2,
             "ltv_on_curve_fmv": 82.2,
             "ltv_on_purchase_price": 88.2,
-            "curveName": "AireLogix CL350 Curve v4",
+            "curveName": "Vaero CL350 Curve v4",
             "collateral_quality_rating": "Strong",
         },
         "aircraft": {

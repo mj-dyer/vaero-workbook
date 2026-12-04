@@ -1,5 +1,5 @@
 """
-AireLogix Credit Analysis Engine
+Vaero Credit Analysis Engine
 Implements Aviation Finance Spreading Prompt v1.6 methodology exactly.
 
 Receives structured wizard submission, produces analysis JSON
@@ -1467,7 +1467,7 @@ def run_analysis(submission: dict) -> dict:
             "code": "FLAG-3",
             "title": f"LTV vs FMV {ltv_vs_fmv*100:.1f}% — above 90% threshold",
             "detail": (
-                f"Loan of {loan_amount:,.0f} represents {ltv_vs_fmv*100:.1f}% of AireLogix estimated FMV of {fmv:,.0f}."
+                f"Loan of {loan_amount:,.0f} represents {ltv_vs_fmv*100:.1f}% of Vaero estimated FMV of {fmv:,.0f}."
             ) + note,
             "mitigant": "Strong credit profile and engine program enrollment support lender confidence in collateral.",
             "action": "Flag for lender attention. Consider independent appraisal.",
@@ -1700,10 +1700,10 @@ def run_analysis(submission: dict) -> dict:
             "ltv_on_curve_fmv": round(ltv_vs_fmv * 100, 1),
             "ltv_on_purchase_price": round(ltv * 100, 1),
             "curveName": (
-                "AireLogix CL350 Curve v4" if ("CHALLENGER 350" in (aircraft_model or "").upper() or "CL350" in (aircraft_model or "").upper())
-                else "AireLogix G550 Curve v4" if ("G550" in (aircraft_model or "").upper() or "G-550" in (aircraft_model or "").upper())
-                else "AireLogix XLS Curve v4" if "XLS" in (aircraft_model or "").upper()
-                else "AireLogix Generic Curve"
+                "Vaero CL350 Curve v4" if ("CHALLENGER 350" in (aircraft_model or "").upper() or "CL350" in (aircraft_model or "").upper())
+                else "Vaero G550 Curve v4" if ("G550" in (aircraft_model or "").upper() or "G-550" in (aircraft_model or "").upper())
+                else "Vaero XLS Curve v4" if "XLS" in (aircraft_model or "").upper()
+                else "Vaero Generic Curve"
             ),
         },
         "transaction": {
